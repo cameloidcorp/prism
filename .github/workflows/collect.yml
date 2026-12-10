@@ -1,0 +1,32 @@
+name: Daily visual collection
+
+on:
+  schedule:
+    # 03:30 UTC = 06:30 in Riyadh, every day
+    - cron: "30 3 * * *"
+  workflow_dispatch: # lets you run it manually anytime from the Actions tab
+
+permissions:
+  contents: write
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Collect today's visuals
+        run: python pipeline/collect.py
+
+      - name: Commit and push the new feed
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "Daily feed update"
+          file_pattern: "docs/data docs/feed"
