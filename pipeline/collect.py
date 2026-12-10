@@ -149,15 +149,23 @@ def fetch_top(sub: str, token: str | None) -> tuple[list[dict], bool]:
         r = requests.get(url, headers=headers, timeout=20)
         r.raise_for_status()
         return r.json()["data"]["children"], True
+    # PullPush mirrors reddit without auth, but its crawl lags weeks behind
+    # and ignores time filters — so we sort by creation and filter by age
+    # ourselves. With its typical lag this yields nothing fresh; it only
+    # produces results when the mirror is caught up. OAuth is the real path.
+    cutoff = time.time() - 72 * 3600
     for timeout in (25, 50):
         try:
             r = requests.get(
                 "https://api.pullpush.io/reddit/search/submission/",
-                params={"subreddit": sub, "since": "24h",
-                        "sort_type": "score", "sort": "desc", "size": 40},
+                params={"subreddit": sub,
+                        "sort_type": "created_utc", "sort": "desc", "size": 100},
                 headers=UA, timeout=timeout)
             r.raise_for_status()
-            return [{"data": p} for p in r.json().get("data", [])], False
+            fresh = [p for p in r.json().get("data", [])
+                     if (p.get("created_utc") or 0) >= cutoff]
+            fresh.sort(key=lambda p: -(p.get("score") or 0))
+            return [{"data": p} for p in fresh], False
         except Exception:
             if timeout == 50:
                 break
