@@ -1,0 +1,39 @@
+{
+ "updated": "2026-12-10",
+ "count": 3,
+ "items": [
+  {
+   "id": "2026-12-10-owid-1f1f8a495824",
+   "category": "Healthcare",
+   "type": "Chart",
+   "title": "Low-income countries have just one mental health worker for every 100,000 people",
+   "dek": "Daily data insight from Our World in Data — full analysis at the source.",
+   "image": "feed/2026-12-10/owid-1f1f8a495824.png",
+   "source": "Our World in Data",
+   "sourceUrl": "https://ourworldindata.org/data-insights/low-income-countries-have-just-one-mental-health-worker-for-every-100000-people",
+   "time": "21h ago"
+  },
+  {
+   "id": "2026-12-10-owid-64e24d12f74e",
+   "category": "Society",
+   "type": "Chart",
+   "title": "Five centuries of migration to and from the United Kingdom",
+   "dek": "Daily data insight from Our World in Data — full analysis at the source.",
+   "image": "feed/2026-12-10/owid-64e24d12f74e.png",
+   "source": "Our World in Data",
+   "sourceUrl": "https://ourworldindata.org/data-insights/five-centuries-of-migration-to-and-from-the-united-kingdom",
+   "time": "5d ago"
+  },
+  {
+   "id": "2026-12-10-owid-f80a6132d67a",
+   "category": "Education",
+   "type": "Chart",
+   "title": "Two centuries ago, only 1 in 10 adults could read. Today, it’s almost 9 in 10",
+   "dek": "Daily data insight from Our World in Data — full analysis at the source.",
+   "image": "feed/2026-12-10/owid-f80a6132d67a.png",
+   "source": "Our World in Data",
+   "sourceUrl": "https://ourworldindata.org/data-insights/two-centuries-ago-only-1-in-10-adults-could-read-today-its-almost-9-in-10",
+   "time": "2d ago"
+  }
+ ]
+}

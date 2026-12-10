@@ -32,11 +32,29 @@ export default defineConfig({
       },
       workbox: {
         navigateFallback: undefined,
+        // daily feed images + data are fetched on demand, never precached
+        globIgnores: ['**/feed/**', '**/data/**'],
         runtimeCaching: [
           {
             urlPattern: ({ request }) => request.mode === 'navigate',
             handler: 'NetworkFirst',
             options: { cacheName: 'prism-html', networkTimeoutSeconds: 3 },
+          },
+          {
+            // the daily feed index: always try network, fall back to last seen
+            urlPattern: ({ url }) => url.pathname.includes('/data/feed.json'),
+            handler: 'NetworkFirst',
+            options: { cacheName: 'prism-feed-data', networkTimeoutSeconds: 4 },
+          },
+          {
+            // collected visuals: cache on device so saved/viewed items keep
+            // working offline even after the repo prunes older days
+            urlPattern: ({ url }) => url.pathname.includes('/feed/'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'prism-feed-images',
+              expiration: { maxEntries: 400, maxAgeSeconds: 30 * 24 * 3600 },
+            },
           },
           {
             urlPattern: /^https:\/\/images\.unsplash\.com\/.*/i,

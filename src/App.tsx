@@ -5,9 +5,16 @@ import {
 import { ITEMS, CATEGORIES, type FeedItem } from './data/items'
 
 const ACCENT = '#ee9833'
-const SAVED_KEY = 'prism-saved-v1'
+const SAVED_KEY = 'prism-saved-v2'
+const FEED_URL = './data/feed.json'
 
-function loadSaved(): string[] {
+interface DailyFeed {
+  updated: string
+  items: FeedItem[]
+}
+
+// Saved visuals are stored as full items so they survive the daily rotation.
+function loadSaved(): FeedItem[] {
   try {
     const raw = localStorage.getItem(SAVED_KEY)
     return raw ? JSON.parse(raw) : []
@@ -18,29 +25,56 @@ function loadSaved(): string[] {
 
 export default function App() {
   const [category, setCategory] = useState<string>('All')
-  const [savedIds, setSavedIds] = useState<string[]>(loadSaved)
+  const [savedItems, setSavedItems] = useState<FeedItem[]>(loadSaved)
   const [view, setView] = useState<'feed' | 'saved'>('feed')
   const [index, setIndex] = useState(0)
   const [detail, setDetail] = useState<FeedItem | null>(null)
   const [hasScrolled, setHasScrolled] = useState(false)
+  const [daily, setDaily] = useState<DailyFeed | null>(null)
   const feedRef = useRef<HTMLDivElement>(null)
 
+  // Load the daily collected feed; bundled samples are the offline fallback.
+  useEffect(() => {
+    let cancelled = false
+    fetch(FEED_URL)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`feed ${r.status}`))))
+      .then((d: DailyFeed) => {
+        if (!cancelled && d.items?.length) setDaily(d)
+      })
+      .catch(() => { /* keep bundled samples */ })
+    return () => { cancelled = true }
+  }, [])
+
+  const allItems = useMemo(
+    () => (daily?.items?.length ? daily.items : ITEMS),
+    [daily],
+  )
+  // Only show category chips that actually have visuals today.
+  const activeCategories = useMemo(
+    () => CATEGORIES.filter((c) => allItems.some((i) => i.category === c)),
+    [allItems],
+  )
+  useEffect(() => {
+    if (category !== 'All' && !activeCategories.includes(category as (typeof CATEGORIES)[number])) {
+      setCategory('All')
+    }
+  }, [activeCategories, category])
+
   const feed = useMemo(
-    () => (category === 'All' ? ITEMS : ITEMS.filter((i) => i.category === category)),
-    [category],
+    () => (category === 'All' ? allItems : allItems.filter((i) => i.category === category)),
+    [category, allItems],
   )
-  const savedItems = useMemo(
-    () => ITEMS.filter((i) => savedIds.includes(i.id)),
-    [savedIds],
-  )
+  const savedIds = useMemo(() => savedItems.map((i) => i.id), [savedItems])
 
   const toggleSave = useCallback((id: string) => {
-    setSavedIds((prev) => {
-      const next = prev.includes(id) ? prev.filter((s) => s !== id) : [...prev, id]
+    setSavedItems((prev) => {
+      const next = prev.some((s) => s.id === id)
+        ? prev.filter((s) => s.id !== id)
+        : [...prev, allItems.find((i) => i.id === id)!].filter(Boolean)
       try { localStorage.setItem(SAVED_KEY, JSON.stringify(next)) } catch { /* ignore */ }
       return next
     })
-  }, [])
+  }, [allItems])
 
   const pickCategory = useCallback((c: string) => {
     setCategory(c)
@@ -75,9 +109,13 @@ export default function App() {
   }, [detail, view])
 
   const progress = feed.length ? (index + 1) / feed.length : 0
-  const today = new Date().toLocaleDateString('en-GB', {
-    weekday: 'short', day: 'numeric', month: 'short',
-  })
+  const feedDate = daily
+    ? new Date(`${daily.updated}T12:00:00Z`).toLocaleDateString('en-GB', {
+        weekday: 'short', day: 'numeric', month: 'short',
+      })
+    : new Date().toLocaleDateString('en-GB', {
+        weekday: 'short', day: 'numeric', month: 'short',
+      })
 
   return (
     <div className="font-ui h-[100dvh] w-full overflow-hidden bg-[#0b0c0c] text-[#f9fafa]">
@@ -100,7 +138,7 @@ export default function App() {
           </div>
           <div className="flex items-center gap-1">
             <span className="mr-1 whitespace-nowrap text-[10px] uppercase tracking-[0.14em] text-white/45">
-              {today}
+              {feedDate}
             </span>
             <button
               type="button"
@@ -128,7 +166,7 @@ export default function App() {
           aria-label="Categories"
           className="no-scrollbar mt-2 flex gap-2 overflow-x-auto px-4 pb-1"
         >
-          {['All', ...CATEGORIES].map((c) => {
+          {['All', ...activeCategories].map((c) => {
             const active = view === 'feed' && category === c
             return (
               <button

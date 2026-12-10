@@ -1,4 +1,6 @@
-export type VisualType = 'Chart' | 'Ranking' | 'Cartoon' | 'Infographic' | 'Photo'
+export type VisualType =
+  | 'Chart' | 'Ranking' | 'Cartoon' | 'Infographic' | 'Photo'
+  | 'Map' | 'Guide' | 'Diagram'
 
 export interface FeedItem {
   id: string
