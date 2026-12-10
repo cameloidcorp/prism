@@ -136,16 +136,36 @@ def reddit_token() -> str | None:
     return r.json()["access_token"]
 
 
-def fetch_top(sub: str, token: str | None) -> list[dict]:
+def fetch_top(sub: str, token: str | None) -> tuple[list[dict], bool]:
+    """Returns (posts, has_preview_metadata).
+
+    Chain: OAuth (best) -> PullPush mirror (no credentials needed, works from
+    cloud IPs, but no preview dimensions and occasionally slow) -> public JSON
+    (fine from residential IPs, blocked on most cloud IPs).
+    """
     if token:
         url = f"https://oauth.reddit.com/r/{sub}/top?t=day&limit=40"
         headers = {**UA, "Authorization": f"bearer {token}"}
-    else:
-        url = f"https://www.reddit.com/r/{sub}/top.json?t=day&limit=40"
-        headers = UA
-    r = requests.get(url, headers=headers, timeout=20)
+        r = requests.get(url, headers=headers, timeout=20)
+        r.raise_for_status()
+        return r.json()["data"]["children"], True
+    for timeout in (25, 50):
+        try:
+            r = requests.get(
+                "https://api.pullpush.io/reddit/search/submission/",
+                params={"subreddit": sub, "since": "24h",
+                        "sort_type": "score", "sort": "desc", "size": 40},
+                headers=UA, timeout=timeout)
+            r.raise_for_status()
+            return [{"data": p} for p in r.json().get("data", [])], False
+        except Exception:
+            if timeout == 50:
+                break
+            time.sleep(3)
+    url = f"https://www.reddit.com/r/{sub}/top.json?t=day&limit=40"
+    r = requests.get(url, headers=UA, timeout=20)
     r.raise_for_status()
-    return r.json()["data"]["children"]
+    return r.json()["data"]["children"], True
 
 
 OWID_FEED = "https://ourworldindata.org/atom-data-insights.xml"
@@ -230,7 +250,7 @@ def fred_picks(today_dt: datetime) -> list[tuple[str, str, str]]:
     return [FRED_SERIES[(start + k) % len(FRED_SERIES)] for k in range(FRED_PER_DAY)]
 
 
-def fred_image_ok(url: str) -> bool:
+def image_ok(url: str) -> bool:
     try:
         r = requests.get(url, headers=UA, timeout=20, stream=True)
         ok = r.status_code == 200 and "image" in (r.headers.get("Content-Type") or "")
@@ -266,11 +286,11 @@ def main() -> None:
         print(f"[warn] reddit auth: {e}")
         token = None
     if not token:
-        print("[info] no reddit credentials — trying public JSON (blocked on most cloud IPs)")
+        print("[info] no reddit credentials — using PullPush mirror (public JSON as last resort)")
 
     for sub, (min_score, default_cat) in SOURCES.items():
         try:
-            posts = fetch_top(sub, token)
+            posts, has_preview = fetch_top(sub, token)
         except Exception as e:
             print(f"[warn] r/{sub}: {e}")
             continue
@@ -278,7 +298,7 @@ def main() -> None:
         for p in posts:
             d = p["data"]
             pid = d.get("id", "")
-            url = d.get("url_overridden_by_dest", d.get("url", ""))
+            url = d.get("url_overridden_by_dest") or d.get("url", "")
             if not pid or pid in seen:
                 continue
             if d.get("over_18") or d.get("is_gallery") or d.get("is_video") or d.get("is_self"):
@@ -287,8 +307,11 @@ def main() -> None:
                 continue
             if d.get("score", 0) < min_score:
                 continue
-            prev = (d.get("preview") or {}).get("images", [{}])[0].get("source", {})
-            if prev.get("width", 0) < 500:
+            if has_preview:
+                prev = (d.get("preview") or {}).get("images", [{}])[0].get("source", {})
+                if prev.get("width", 0) < 500:
+                    continue
+            elif not image_ok(url):  # mirror results: verify the image directly
                 continue
 
             title = re.sub(r"\[(OC|oc)\]", "", d.get("title", "")).strip(" -–—")
@@ -306,7 +329,7 @@ def main() -> None:
             })
             seen.add(pid)
             kept += 1
-            if kept >= 18:
+            if kept >= 12:
                 break
         print(f"r/{sub}: kept {kept}")
         time.sleep(1.2)
@@ -344,7 +367,7 @@ def main() -> None:
         if seen_key in seen:
             continue
         img = f"https://fred.stlouisfed.org/graph/fredgraph.png?id={sid}"
-        if not fred_image_ok(img):
+        if not image_ok(img):
             print(f"[warn] FRED {sid} unreachable")
             continue
         new_items.append({
