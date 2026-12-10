@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Bookmark, BookmarkCheck, Info, X, ArrowUpRight, ChevronUp, RotateCcw,
+  Bookmark, BookmarkCheck, Info, X, ArrowUpRight, ChevronUp, ChevronDown,
+  RotateCcw, Share2, Trash2, Check,
 } from 'lucide-react'
 import { ITEMS, CATEGORIES, type FeedItem } from './data/items'
 
 const ACCENT = '#ee9833'
 const SAVED_KEY = 'prism-saved-v2'
+const DELETED_KEY = 'prism-deleted-v1'
 const FEED_URL = './data/feed.json'
 
 interface DailyFeed {
@@ -13,25 +15,49 @@ interface DailyFeed {
   items: FeedItem[]
 }
 
-// Saved visuals are stored as full items so they survive the daily rotation.
-function loadSaved(): FeedItem[] {
+function loadJson<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(SAVED_KEY)
-    return raw ? JSON.parse(raw) : []
+    const raw = localStorage.getItem(key)
+    return raw ? JSON.parse(raw) : fallback
   } catch {
-    return []
+    return fallback
   }
+}
+
+// Saved visuals are stored as full items so they survive the daily rotation.
+const loadSaved = () => loadJson<FeedItem[]>(SAVED_KEY, [])
+// Deletion is exclusively the owner's action; the collector never prunes.
+const loadDeleted = () => loadJson<string[]>(DELETED_KEY, [])
+
+function fmtDay(iso: string): string {
+  return new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-GB', {
+    weekday: 'short', day: 'numeric', month: 'short',
+  })
 }
 
 export default function App() {
   const [category, setCategory] = useState<string>('All')
   const [savedItems, setSavedItems] = useState<FeedItem[]>(loadSaved)
+  const [deletedIds, setDeletedIds] = useState<string[]>(loadDeleted)
   const [view, setView] = useState<'feed' | 'saved'>('feed')
   const [index, setIndex] = useState(0)
   const [detail, setDetail] = useState<FeedItem | null>(null)
   const [hasScrolled, setHasScrolled] = useState(false)
   const [daily, setDaily] = useState<DailyFeed | null>(null)
+  const [selectedDay, setSelectedDay] = useState<string | null>(null)
+  const [daySheetOpen, setDaySheetOpen] = useState(false)
+  const [manageOpen, setManageOpen] = useState(false)
+  const [manageSel, setManageSel] = useState<string[]>([])
+  const [confirmDay, setConfirmDay] = useState<string | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
   const feedRef = useRef<HTMLDivElement>(null)
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg)
+    if (toastTimer.current) clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(null), 2500)
+  }, [])
 
   // Load the daily collected feed; bundled samples are the offline fallback.
   useEffect(() => {
@@ -45,14 +71,30 @@ export default function App() {
     return () => { cancelled = true }
   }, [])
 
-  const allItems = useMemo(
-    () => (daily?.items?.length ? daily.items : ITEMS),
-    [daily],
-  )
-  // Only show category chips that actually have visuals today.
-  const activeCategories = useMemo(
-    () => CATEGORIES.filter((c) => allItems.some((i) => i.category === c)),
+  const allItems = useMemo(() => {
+    const base = daily?.items?.length ? daily.items : ITEMS
+    const todayIso = new Date().toISOString().slice(0, 10)
+    const withDates = base.map((i) => ({ ...i, date: i.date ?? todayIso }))
+    return withDates.filter((i) => !deletedIds.includes(i.id))
+  }, [daily, deletedIds])
+
+  // Days available in the archive, newest first.
+  const days = useMemo(
+    () => [...new Set(allItems.map((i) => i.date!))].sort().reverse(),
     [allItems],
+  )
+  const currentDay = useMemo(
+    () => (selectedDay && days.includes(selectedDay) ? selectedDay : days[0]),
+    [selectedDay, days],
+  )
+  const dayItems = useMemo(
+    () => allItems.filter((i) => i.date === currentDay),
+    [allItems, currentDay],
+  )
+  // Only show category chips that actually have visuals on the selected day.
+  const activeCategories = useMemo(
+    () => CATEGORIES.filter((c) => dayItems.some((i) => i.category === c)),
+    [dayItems],
   )
   useEffect(() => {
     if (category !== 'All' && !activeCategories.includes(category as (typeof CATEGORIES)[number])) {
@@ -61,8 +103,8 @@ export default function App() {
   }, [activeCategories, category])
 
   const feed = useMemo(
-    () => (category === 'All' ? allItems : allItems.filter((i) => i.category === category)),
-    [category, allItems],
+    () => (category === 'All' ? dayItems : dayItems.filter((i) => i.category === category)),
+    [category, dayItems],
   )
   const savedIds = useMemo(() => savedItems.map((i) => i.id), [savedItems])
 
@@ -76,10 +118,66 @@ export default function App() {
     })
   }, [allItems])
 
+  const deleteItems = useCallback((ids: string[]) => {
+    if (!ids.length) return
+    setDeletedIds((prev) => {
+      const next = [...new Set([...prev, ...ids])]
+      try { localStorage.setItem(DELETED_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+      return next
+    })
+    // deleting also unsaves
+    setSavedItems((prev) => {
+      const next = prev.filter((s) => !ids.includes(s.id))
+      try { localStorage.setItem(SAVED_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+      return next
+    })
+    setDetail((d) => (d && ids.includes(d.id) ? null : d))
+    showToast(ids.length === 1 ? 'Visual deleted' : `Deleted ${ids.length} visuals`)
+  }, [showToast])
+
+  const shareItem = useCallback(async (item: FeedItem) => {
+    const payload = {
+      title: item.title,
+      text: `${item.title} — ${item.source}`,
+      url: item.sourceUrl,
+    }
+    // Prefer sharing the visual itself when the platform supports files.
+    try {
+      const res = await fetch(item.image)
+      const blob = await res.blob()
+      const ext = blob.type.includes('png') ? 'png' : 'jpg'
+      const file = new File([blob], `prism-${item.id.slice(0, 24)}.${ext}`, { type: blob.type })
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ ...payload, files: [file] })
+        return
+      }
+    } catch { /* fall through to link share */ }
+    try {
+      await navigator.share(payload)
+      return
+    } catch (e) {
+      if ((e as DOMException)?.name === 'AbortError') return
+    }
+    try {
+      await navigator.clipboard.writeText(`${item.title} — ${item.sourceUrl}`)
+      showToast('Link copied to clipboard')
+    } catch { /* clipboard unavailable */ }
+  }, [showToast])
+
   const pickCategory = useCallback((c: string) => {
     setCategory(c)
     setView('feed')
     setIndex(0)
+    feedRef.current?.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
+  }, [])
+
+  const pickDay = useCallback((d: string) => {
+    setSelectedDay(d)
+    setCategory('All')
+    setView('feed')
+    setIndex(0)
+    setDaySheetOpen(false)
+    setConfirmDay(null)
     feedRef.current?.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
   }, [])
 
@@ -96,9 +194,11 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setDetail(null)
+        setDaySheetOpen(false)
+        setManageOpen(false)
         return
       }
-      if (detail || view !== 'feed') return
+      if (detail || view !== 'feed' || daySheetOpen || manageOpen) return
       const el = feedRef.current
       if (!el) return
       if (e.key === 'ArrowDown') el.scrollBy({ top: el.clientHeight, behavior: 'smooth' })
@@ -106,16 +206,13 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [detail, view])
+  }, [detail, view, daySheetOpen, manageOpen])
 
   const progress = feed.length ? (index + 1) / feed.length : 0
-  const feedDate = daily
-    ? new Date(`${daily.updated}T12:00:00Z`).toLocaleDateString('en-GB', {
-        weekday: 'short', day: 'numeric', month: 'short',
-      })
-    : new Date().toLocaleDateString('en-GB', {
-        weekday: 'short', day: 'numeric', month: 'short',
-      })
+  const feedDate = currentDay
+    ? fmtDay(currentDay)
+    : new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
+  const isToday = currentDay === days[0]
 
   return (
     <div className="font-ui h-[100dvh] w-full overflow-hidden bg-[#0b0c0c] text-[#f9fafa]">
@@ -137,9 +234,17 @@ export default function App() {
             </span>
           </div>
           <div className="flex items-center gap-1">
-            <span className="mr-1 whitespace-nowrap text-[10px] uppercase tracking-[0.14em] text-white/45">
+            <button
+              type="button"
+              onClick={() => { setDaySheetOpen(true); setConfirmDay(null) }}
+              aria-label="Browse days"
+              aria-expanded={daySheetOpen}
+              className="mr-1 flex h-8 items-center gap-1 whitespace-nowrap rounded-full border border-white/15 bg-black/30 px-3 text-[10px] uppercase tracking-[0.14em] text-white/60 backdrop-blur-sm transition-colors hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ee9833]"
+            >
               {feedDate}
-            </span>
+              {!isToday && <span className="text-[9px]" style={{ color: ACCENT }}>archive</span>}
+              <ChevronDown size={12} strokeWidth={2} />
+            </button>
             <button
               type="button"
               aria-label={view === 'saved' ? 'Back to feed' : `Saved visuals (${savedIds.length})`}
@@ -196,6 +301,14 @@ export default function App() {
           className="feed-snap no-scrollbar h-[100dvh] snap-y snap-mandatory overflow-y-scroll"
           aria-label="Visual news feed"
         >
+          {feed.length === 0 && (
+            <div className="flex h-[100dvh] flex-col items-center justify-center px-8 text-center">
+              <p className="font-display text-[22px]">No visuals for this day</p>
+              <p className="mt-2 text-[13.5px] text-white/55">
+                The next collection runs tomorrow morning.
+              </p>
+            </div>
+          )}
           {feed.map((item, i) => (
             <FeedCard
               key={item.id}
@@ -207,6 +320,7 @@ export default function App() {
               showHint={i === 0 && !hasScrolled && !detail}
               onToggleSave={() => toggleSave(item.id)}
               onOpenDetail={() => setDetail(item)}
+              onShare={() => shareItem(item)}
             />
           ))}
         </main>
@@ -264,15 +378,199 @@ export default function App() {
         </main>
       )}
 
+      {/* day browser sheet */}
+      {daySheetOpen && (
+        <Sheet onClose={() => setDaySheetOpen(false)} label="Browse days">
+          <h2 className="font-display px-5 pt-1 text-[22px]">Browse by day</h2>
+          <p className="px-5 pt-1 text-[12px] text-white/50">
+            Nothing is ever removed automatically — the full archive stays here.
+          </p>
+          <div className="no-scrollbar mt-3 overflow-y-auto px-3 pb-[max(env(safe-area-inset-bottom),1rem)]">
+            {days.map((d) => {
+              const count = allItems.filter((i) => i.date === d).length
+              const active = d === currentDay
+              const confirming = confirmDay === d
+              return (
+                <div
+                  key={d}
+                  className={`flex items-center gap-2 rounded-xl px-2 py-1 ${active ? 'bg-white/5' : ''}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => pickDay(d)}
+                    className="flex h-12 flex-1 items-center justify-between gap-3 rounded-lg px-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#ee9833]"
+                  >
+                    <span className="flex items-center gap-2.5 text-[14.5px]">
+                      {fmtDay(d)}
+                      {d === days[0] && (
+                        <span
+                          className="rounded-full px-2 py-[2px] text-[9px] font-bold uppercase tracking-[0.12em] text-black"
+                          style={{ background: ACCENT }}
+                        >
+                          Latest
+                        </span>
+                      )}
+                    </span>
+                    <span className="flex items-center gap-2 text-[11px] text-white/45">
+                      {count} visual{count === 1 ? '' : 's'}
+                      {active && <Check size={15} style={{ color: ACCENT }} />}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={confirming ? `Confirm delete all visuals from ${fmtDay(d)}` : `Delete all visuals from ${fmtDay(d)}`}
+                    onClick={() => {
+                      if (confirming) {
+                        deleteItems(allItems.filter((i) => i.date === d).map((i) => i.id))
+                        setConfirmDay(null)
+                      } else {
+                        setConfirmDay(d)
+                      }
+                    }}
+                    className={`flex h-9 shrink-0 items-center gap-1 rounded-full px-2.5 text-[10px] font-semibold uppercase tracking-wide transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ee9833] ${
+                      confirming
+                        ? 'bg-red-500/90 text-white'
+                        : 'text-white/40 hover:text-white'
+                    }`}
+                  >
+                    <Trash2 size={15} strokeWidth={1.9} />
+                    {confirming && 'Confirm'}
+                  </button>
+                </div>
+              )
+            })}
+            <button
+              type="button"
+              onClick={() => { setManageOpen(true); setManageSel([]) }}
+              className="mb-1 mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-full border border-white/20 text-[13px] font-semibold text-white/80 transition-colors hover:border-white/50 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ee9833]"
+            >
+              <Trash2 size={15} strokeWidth={1.9} />
+              Select visuals to delete…
+            </button>
+          </div>
+        </Sheet>
+      )}
+
+      {/* bulk-delete manager */}
+      {manageOpen && (
+        <Sheet onClose={() => setManageOpen(false)} label="Select visuals to delete" tall>
+          <div className="flex items-center justify-between px-5 pt-1">
+            <h2 className="font-display text-[22px]">
+              {fmtDay(currentDay ?? '')}
+              <span className="ml-2 align-middle text-[13px] font-ui text-white/45">
+                {manageSel.length} selected
+              </span>
+            </h2>
+            <button
+              type="button"
+              onClick={() => setManageSel(
+                manageSel.length === dayItems.length ? [] : dayItems.map((i) => i.id),
+              )}
+              className="text-[12px] font-semibold uppercase tracking-wide text-white/60 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#ee9833]"
+            >
+              {manageSel.length === dayItems.length ? 'Clear' : 'Select all'}
+            </button>
+          </div>
+          <div className="no-scrollbar mt-3 grid flex-1 grid-cols-2 content-start gap-3 overflow-y-auto px-5">
+            {dayItems.map((item) => {
+              const sel = manageSel.includes(item.id)
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={sel}
+                  onClick={() => setManageSel((prev) =>
+                    prev.includes(item.id) ? prev.filter((s) => s !== item.id) : [...prev, item.id],
+                  )}
+                  className={`relative aspect-[3/4] overflow-hidden rounded-xl text-left transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ee9833] ${
+                    sel ? 'ring-2 ring-red-500' : 'ring-1 ring-white/10'
+                  }`}
+                >
+                  <CardImage item={item} eager={false} />
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent p-2.5 pt-8">
+                    <p className="font-display line-clamp-2 text-[12.5px] leading-snug">{item.title}</p>
+                  </div>
+                  <span
+                    className={`absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full border ${
+                      sel ? 'border-red-500 bg-red-500 text-white' : 'border-white/50 bg-black/50'
+                    }`}
+                  >
+                    {sel && <Check size={14} strokeWidth={3} />}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+          <div className="flex gap-3 px-5 pb-[max(env(safe-area-inset-bottom),1rem)] pt-3">
+            <button
+              type="button"
+              onClick={() => { deleteItems(manageSel); setManageOpen(false); setManageSel([]) }}
+              disabled={manageSel.length === 0}
+              className="flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-red-500 text-[13.5px] font-semibold text-white transition-opacity disabled:opacity-30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ee9833]"
+            >
+              <Trash2 size={16} />
+              Delete {manageSel.length > 0 ? `(${manageSel.length})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => setManageOpen(false)}
+              className="flex h-12 w-24 items-center justify-center rounded-full border border-white/20 text-[13px] font-semibold text-white/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ee9833]"
+            >
+              Cancel
+            </button>
+          </div>
+        </Sheet>
+      )}
+
       {/* detail sheet */}
       {detail && (
         <DetailSheet
           item={detail}
           saved={savedIds.includes(detail.id)}
           onToggleSave={() => toggleSave(detail.id)}
+          onShare={() => shareItem(detail)}
+          onDelete={() => deleteItems([detail.id])}
           onClose={() => setDetail(null)}
         />
       )}
+
+      {/* toast */}
+      {toast && (
+        <div className="fixed inset-x-0 bottom-[max(env(safe-area-inset-bottom),1.5rem)] z-[60] flex justify-center">
+          <span className="rounded-full bg-white/90 px-4 py-2 text-[12.5px] font-semibold text-black shadow-lg">
+            {toast}
+          </span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Sheet({
+  children, onClose, label, tall,
+}: {
+  children: React.ReactNode
+  onClose: () => void
+  label: string
+  tall?: boolean
+}) {
+  useEffect(() => {
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { document.body.style.overflow = prev }
+  }, [])
+  return (
+    <div role="dialog" aria-modal="true" aria-label={label} className="fixed inset-0 z-50 flex items-end justify-center">
+      <button
+        type="button"
+        aria-label="Close"
+        onClick={onClose}
+        className="absolute inset-0 bg-black/60 backdrop-blur-[6px]"
+      />
+      <div className={`relative flex w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-[#141516] pt-3 shadow-2xl ${tall ? 'h-[88dvh]' : 'max-h-[72dvh]'}`}>
+        <div className="mx-auto mb-1 h-1 w-10 shrink-0 rounded-full bg-white/20" />
+        {children}
+      </div>
     </div>
   )
 }
@@ -317,7 +615,7 @@ function CardImage({ item, eager, fit = 'cover' }: { item: FeedItem; eager: bool
 }
 
 function FeedCard({
-  item, position, total, saved, eager, showHint, onToggleSave, onOpenDetail,
+  item, position, total, saved, eager, showHint, onToggleSave, onOpenDetail, onShare,
 }: {
   item: FeedItem
   position: number
@@ -327,6 +625,7 @@ function FeedCard({
   showHint: boolean
   onToggleSave: () => void
   onOpenDetail: () => void
+  onShare: () => void
 }) {
   return (
     <article className="feed-item relative h-[100dvh] w-full overflow-hidden bg-black">
@@ -385,6 +684,14 @@ function FeedCard({
         </button>
         <button
           type="button"
+          aria-label="Share this visual"
+          onClick={onShare}
+          className="flex h-12 w-12 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition-all duration-200 hover:bg-black/65 active:scale-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ee9833]"
+        >
+          <Share2 size={20} strokeWidth={1.9} />
+        </button>
+        <button
+          type="button"
           aria-label="Story details"
           onClick={onOpenDetail}
           className="flex h-12 w-12 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition-all duration-200 hover:bg-black/65 active:scale-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ee9833]"
@@ -405,13 +712,16 @@ function FeedCard({
 }
 
 function DetailSheet({
-  item, saved, onToggleSave, onClose,
+  item, saved, onToggleSave, onShare, onDelete, onClose,
 }: {
   item: FeedItem
   saved: boolean
   onToggleSave: () => void
+  onShare: () => void
+  onDelete: () => void
   onClose: () => void
 }) {
+  const [confirmDelete, setConfirmDelete] = useState(false)
   useEffect(() => {
     const prev = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -455,6 +765,11 @@ function DetailSheet({
             <span className="rounded-full border border-white/20 px-2 py-[3px] text-[9px] font-medium uppercase tracking-[0.14em] text-white/65">
               {item.type}
             </span>
+            {item.date && (
+              <span className="ml-auto text-[10px] uppercase tracking-[0.14em] text-white/40">
+                {fmtDay(item.date)}
+              </span>
+            )}
           </div>
           <h2 className="font-display mt-2.5 text-[24px] font-medium leading-[1.18]">
             {item.title}
@@ -478,6 +793,14 @@ function DetailSheet({
             </a>
             <button
               type="button"
+              onClick={onShare}
+              aria-label="Share this visual"
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-white/20 text-white transition-colors hover:border-white/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ee9833]"
+            >
+              <Share2 size={20} strokeWidth={1.9} />
+            </button>
+            <button
+              type="button"
               onClick={onToggleSave}
               aria-label={saved ? 'Remove from saved' : 'Save this visual'}
               aria-pressed={saved}
@@ -487,6 +810,25 @@ function DetailSheet({
               {saved
                 ? <BookmarkCheck size={20} strokeWidth={1.9} />
                 : <Bookmark size={20} strokeWidth={1.9} />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (confirmDelete) {
+                  onDelete()
+                } else {
+                  setConfirmDelete(true)
+                }
+              }}
+              aria-label={confirmDelete ? 'Tap again to confirm deletion' : 'Delete this visual'}
+              className={`flex h-12 shrink-0 items-center justify-center gap-1 rounded-full border px-3 text-[11px] font-semibold uppercase tracking-wide transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ee9833] ${
+                confirmDelete
+                  ? 'border-red-500 bg-red-500 text-white'
+                  : 'border-white/20 text-white/70 hover:border-white/50'
+              }`}
+            >
+              <Trash2 size={18} strokeWidth={1.9} />
+              {confirmDelete && 'Sure?'}
             </button>
           </div>
         </div>

@@ -4,6 +4,8 @@ export type VisualType =
 
 export interface FeedItem {
   id: string
+  /** ISO date (YYYY-MM-DD) of the collection day this visual belongs to */
+  date?: string
   category: string
   type: VisualType
   title: string

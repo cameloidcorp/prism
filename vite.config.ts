@@ -47,13 +47,16 @@ export default defineConfig({
             options: { cacheName: 'prism-feed-data', networkTimeoutSeconds: 4 },
           },
           {
-            // collected visuals: cache on device so saved/viewed items keep
-            // working offline even after the repo prunes older days
-            urlPattern: ({ url }) => url.pathname.includes('/feed/'),
+            // collected visuals (legacy local files + hotlinked source CDNs):
+            // cache on device so viewed/saved items keep working offline
+            urlPattern: ({ url }) =>
+              url.pathname.includes('/feed/')
+              || ['i.redd.it', 'ourworldindata.org', 'cdn.statcdn.com'].includes(url.host),
             handler: 'CacheFirst',
             options: {
               cacheName: 'prism-feed-images',
               expiration: { maxEntries: 400, maxAgeSeconds: 30 * 24 * 3600 },
+              cacheableResponse: { statuses: [0, 200] },
             },
           },
           {
