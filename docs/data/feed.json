@@ -1,7 +1,55 @@
 {
  "updated": "2026-12-10",
- "count": 3,
+ "count": 7,
  "items": [
+  {
+   "id": "2026-12-10-fred-unrate",
+   "date": "2026-12-10",
+   "category": "Economics",
+   "type": "Chart",
+   "title": "US unemployment rate",
+   "dek": "Latest reading from FRED (Federal Reserve Economic Data), series UNRATE — interactive version at the source.",
+   "image": "https://fred.stlouisfed.org/graph/fredgraph.png?id=UNRATE",
+   "source": "FRED",
+   "sourceUrl": "https://fred.stlouisfed.org/series/UNRATE",
+   "time": "today"
+  },
+  {
+   "id": "2026-12-10-fred-cpiaucsl",
+   "date": "2026-12-10",
+   "category": "Economics",
+   "type": "Chart",
+   "title": "US consumer price index, all items",
+   "dek": "Latest reading from FRED (Federal Reserve Economic Data), series CPIAUCSL — interactive version at the source.",
+   "image": "https://fred.stlouisfed.org/graph/fredgraph.png?id=CPIAUCSL",
+   "source": "FRED",
+   "sourceUrl": "https://fred.stlouisfed.org/series/CPIAUCSL",
+   "time": "today"
+  },
+  {
+   "id": "2026-12-10-fred-cpilfesl",
+   "date": "2026-12-10",
+   "category": "Economics",
+   "type": "Chart",
+   "title": "US core CPI (excludes food and energy)",
+   "dek": "Latest reading from FRED (Federal Reserve Economic Data), series CPILFESL — interactive version at the source.",
+   "image": "https://fred.stlouisfed.org/graph/fredgraph.png?id=CPILFESL",
+   "source": "FRED",
+   "sourceUrl": "https://fred.stlouisfed.org/series/CPILFESL",
+   "time": "today"
+  },
+  {
+   "id": "2026-12-10-fred-pcepi",
+   "date": "2026-12-10",
+   "category": "Economics",
+   "type": "Chart",
+   "title": "US PCE price index — the Fed's preferred inflation gauge",
+   "dek": "Latest reading from FRED (Federal Reserve Economic Data), series PCEPI — interactive version at the source.",
+   "image": "https://fred.stlouisfed.org/graph/fredgraph.png?id=PCEPI",
+   "source": "FRED",
+   "sourceUrl": "https://fred.stlouisfed.org/series/PCEPI",
+   "time": "today"
+  },
   {
    "id": "2026-12-10-owid-1f1f8a495824",
    "category": "Healthcare",

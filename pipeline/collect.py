@@ -13,6 +13,7 @@ Design rules:
 """
 import hashlib
 import json
+import os
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -117,9 +118,32 @@ def time_ago(created_utc: float, now: float) -> str:
     return f"{h // 24}d ago"
 
 
-def fetch_top(sub: str) -> list[dict]:
-    url = f"https://www.reddit.com/r/{sub}/top.json?t=day&limit=40"
-    r = requests.get(url, headers=UA, timeout=20)
+def reddit_token() -> str | None:
+    """App-only OAuth token. Unauthenticated JSON is blocked from cloud IPs;
+    OAuth is the sanctioned path and works from CI runners."""
+    cid = os.environ.get("REDDIT_CLIENT_ID")
+    sec = os.environ.get("REDDIT_CLIENT_SECRET")
+    if not (cid and sec):
+        return None
+    r = requests.post(
+        "https://www.reddit.com/api/v1/access_token",
+        auth=(cid, sec),
+        data={"grant_type": "client_credentials"},
+        headers=UA,
+        timeout=20,
+    )
+    r.raise_for_status()
+    return r.json()["access_token"]
+
+
+def fetch_top(sub: str, token: str | None) -> list[dict]:
+    if token:
+        url = f"https://oauth.reddit.com/r/{sub}/top?t=day&limit=40"
+        headers = {**UA, "Authorization": f"bearer {token}"}
+    else:
+        url = f"https://www.reddit.com/r/{sub}/top.json?t=day&limit=40"
+        headers = UA
+    r = requests.get(url, headers=headers, timeout=20)
     r.raise_for_status()
     return r.json()["data"]["children"]
 
@@ -162,6 +186,60 @@ def fetch_owid(now: datetime) -> list[dict]:
     return out
 
 
+# --- FRED: rotating macro charts (guaranteed daily volume, no API key needed) ---
+FRED_SERIES = [
+    ("UNRATE", "US unemployment rate", "Economics"),
+    ("CPIAUCSL", "US consumer price index, all items", "Economics"),
+    ("CPILFESL", "US core CPI (excludes food and energy)", "Economics"),
+    ("PCEPI", "US PCE price index — the Fed's preferred inflation gauge", "Economics"),
+    ("FEDFUNDS", "Federal funds effective rate", "Banking"),
+    ("T10Y2Y", "US 10-year minus 2-year Treasury spread (the yield curve)", "Markets"),
+    ("DGS10", "US 10-year Treasury yield", "Markets"),
+    ("T5YIE", "5-year breakeven inflation rate", "Markets"),
+    ("SP500", "S&P 500 index", "Markets"),
+    ("VIXCLS", "VIX — the market's fear gauge", "Markets"),
+    ("BAMLH0A0HYM2", "US high-yield bond spread (credit stress)", "Markets"),
+    ("DTWEXBGS", "Nominal broad US dollar index", "Markets"),
+    ("DEXUSEU", "US dollar per euro exchange rate", "Markets"),
+    ("MORTGAGE30US", "US 30-year fixed mortgage rate", "Real Estate"),
+    ("MSPUS", "Median US home sale price", "Real Estate"),
+    ("CSUSHPINSA", "Case-Shiller US national home price index", "Real Estate"),
+    ("HOUST", "US housing starts", "Real Estate"),
+    ("PAYEMS", "US total nonfarm payrolls", "Economics"),
+    ("ICSA", "US initial unemployment claims", "Economics"),
+    ("JTSJOL", "US job openings (JOLTS)", "Economics"),
+    ("AHETPI", "Average hourly earnings, US private sector", "Economics"),
+    ("EMRATIO", "US employment-population ratio", "Economics"),
+    ("UMCSENT", "University of Michigan consumer sentiment", "Economics"),
+    ("PSAVERT", "US personal saving rate", "Economics"),
+    ("RSXFS", "US advance retail sales", "Business"),
+    ("INDPRO", "US industrial production index", "Business"),
+    ("DCOILWTICO", "WTI crude oil price", "Environment"),
+    ("GASREGW", "US regular gasoline price", "Environment"),
+    ("WALCL", "Federal Reserve total balance sheet", "Banking"),
+    ("GFDEBTN", "US federal debt", "Economics"),
+    ("TDSP", "US household debt service ratio", "Finance"),
+    ("MEHOINUSA672N", "Real median US household income", "Society"),
+]
+FRED_PER_DAY = 4
+
+
+def fred_picks(today_dt: datetime) -> list[tuple[str, str, str]]:
+    doy = int(today_dt.strftime("%j"))
+    start = (doy * FRED_PER_DAY) % len(FRED_SERIES)
+    return [FRED_SERIES[(start + k) % len(FRED_SERIES)] for k in range(FRED_PER_DAY)]
+
+
+def fred_image_ok(url: str) -> bool:
+    try:
+        r = requests.get(url, headers=UA, timeout=20, stream=True)
+        ok = r.status_code == 200 and "image" in (r.headers.get("Content-Type") or "")
+        r.close()
+        return ok
+    except Exception:
+        return False
+
+
 def main() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -182,9 +260,17 @@ def main() -> None:
     now = now_dt.timestamp()
     new_items: list[dict] = []
 
+    try:
+        token = reddit_token()
+    except Exception as e:
+        print(f"[warn] reddit auth: {e}")
+        token = None
+    if not token:
+        print("[info] no reddit credentials — trying public JSON (blocked on most cloud IPs)")
+
     for sub, (min_score, default_cat) in SOURCES.items():
         try:
-            posts = fetch_top(sub)
+            posts = fetch_top(sub, token)
         except Exception as e:
             print(f"[warn] r/{sub}: {e}")
             continue
@@ -251,9 +337,40 @@ def main() -> None:
         kept += 1
     print(f"OWID: kept {kept}")
 
+    # --- FRED: a rotating set of key indicator charts, guaranteed daily volume ---
+    kept = 0
+    for sid, title, cat in fred_picks(now_dt):
+        seen_key = f"fred-{sid}-{today}"  # series may recur after the rotation cycles
+        if seen_key in seen:
+            continue
+        img = f"https://fred.stlouisfed.org/graph/fredgraph.png?id={sid}"
+        if not fred_image_ok(img):
+            print(f"[warn] FRED {sid} unreachable")
+            continue
+        new_items.append({
+            "id": f"{today}-fred-{sid.lower()}",
+            "date": today,
+            "category": cat,
+            "type": "Chart",
+            "title": title,
+            "dek": f"Latest reading from FRED (Federal Reserve Economic Data), series {sid} — interactive version at the source.",
+            "image": img,
+            "source": "FRED",
+            "sourceUrl": f"https://fred.stlouisfed.org/series/{sid}",
+            "time": "today",
+        })
+        seen.add(seen_key)
+        kept += 1
+    print(f"FRED: kept {kept}")
+
     # merge: new day first, then the existing archive; order within a day by category
     new_items.sort(key=lambda x: CAT_ORDER.get(x["category"], 99))
     items = new_items + [it for it in archive if it["id"] not in {n["id"] for n in new_items}]
+
+    # never write an empty feed over a working one
+    if not items:
+        print("nothing collected and no archive — leaving existing feed.json untouched")
+        return
 
     feed_path.write_text(json.dumps({
         "updated": today,
